@@ -36,13 +36,13 @@ def run_sync_cycle(
     pending_retries: set[str] | None = None,
 ) -> None:
     logger.info("Starting sync cycle")
-    ping(settings.healthchecks_io_sync_url, "start")
+    ping(settings.healthchecks_io_sync_url, event="start")
 
     try:
-        result = sync_repo(settings.repo_dir, settings.remote, settings.branch)
+        result = sync_repo(repo_dir=settings.repo_dir, remote=settings.remote, branch=settings.branch)
     except Exception as exc:
         logger.exception("Sync cycle failed for %s", settings.repo_dir)
-        ping(settings.healthchecks_io_sync_url, "fail", body=str(exc))
+        ping(settings.healthchecks_io_sync_url, event="fail", body=str(exc))
         return
 
     tracked_failures = failed_stacks if failed_stacks is not None else {}
@@ -54,10 +54,14 @@ def run_sync_cycle(
         if tracked_failures:
             names = ", ".join(tracked_failures)
             logger.error("Sync cycle completed with unresolved failures: %s", names)
-            ping(settings.healthchecks_io_sync_url, "fail", body=_format_failures(list(tracked_failures.values())))
+            ping(
+                settings.healthchecks_io_sync_url,
+                event="fail",
+                body=_format_failures(list(tracked_failures.values())),
+            )
             return
         logger.info("Sync cycle completed: no changes")
-        ping(settings.healthchecks_io_sync_url, "success")
+        ping(settings.healthchecks_io_sync_url, event="success")
         return
 
     if result is not None:
@@ -72,9 +76,9 @@ def run_sync_cycle(
 
     dirs_to_deploy = sorted(set(result.changed_dirs if result is not None else []) | set(retries))
     failures = deploy_changed_dirs(
-        settings.repo_dir,
-        dirs_to_deploy,
-        settings.skip_dirs,
+        repo_dir=settings.repo_dir,
+        changed_dirs=dirs_to_deploy,
+        skip_dirs=settings.skip_dirs,
         wait_timeout_seconds=settings.wait_timeout_seconds,
     )
 
@@ -90,26 +94,30 @@ def run_sync_cycle(
     if tracked_failures:
         names = ", ".join(tracked_failures)
         logger.error("Sync cycle failed; unresolved stacks: %s", names)
-        ping(settings.healthchecks_io_sync_url, "fail", body=_format_failures(list(tracked_failures.values())))
+        ping(
+            settings.healthchecks_io_sync_url,
+            event="fail",
+            body=_format_failures(list(tracked_failures.values())),
+        )
         return
 
     logger.info("Sync cycle completed")
-    ping(settings.healthchecks_io_sync_url, "success")
+    ping(settings.healthchecks_io_sync_url, event="success")
 
 
 def run_prune_cycle(settings: Settings, docker_client: DockerClient) -> None:
     logger.info("Starting prune cycle")
-    ping(settings.healthchecks_io_prune_url, "start")
+    ping(settings.healthchecks_io_prune_url, event="start")
 
     try:
         prune_unused(docker_client, all_images=settings.prune_all_images)
     except Exception as exc:
         logger.exception("Prune cycle failed")
-        ping(settings.healthchecks_io_prune_url, "fail", body=str(exc))
+        ping(settings.healthchecks_io_prune_url, event="fail", body=str(exc))
         return
 
     logger.info("Prune cycle completed")
-    ping(settings.healthchecks_io_prune_url, "success")
+    ping(settings.healthchecks_io_prune_url, event="success")
 
 
 def main() -> None:
@@ -154,7 +162,11 @@ def main() -> None:
             break
 
         if datetime.now(tz) >= next_sync:
-            run_sync_cycle(settings, failed_stacks, pending_retries)
+            run_sync_cycle(
+                settings=settings,
+                failed_stacks=failed_stacks,
+                pending_retries=pending_retries,
+            )
             next_sync = _next_run(settings.sync_cron, datetime.now(tz))
 
         if next_prune is not None and settings.prune_cron and datetime.now(tz) >= next_prune:

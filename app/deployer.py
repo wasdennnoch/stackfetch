@@ -89,7 +89,12 @@ def deploy_stack(
         # Avoid progress="plain": python-on-whales passes it after `build`, triggering a CLI warning.
         # BUILDKIT_PROGRESS=plain in the container environment gives the same plain output cleanly.
         build_stream = client.compose.build(stream_logs=True)
-        _consume_stream(build_stream, output_buffer, stack_dir.name, "build")
+        _consume_stream(
+            lines=build_stream,
+            output_buffer=output_buffer,
+            stack_name=stack_dir.name,
+            step="build",
+        )
 
         config = client.compose.config()
         service_names = sorted((config.services or {}).keys())
@@ -120,7 +125,12 @@ def deploy_stack(
                     color=False,
                     stream_logs=True,
                 )
-            _consume_stream(up_stream, output_buffer, stack_dir.name, f"up:{service}")
+            _consume_stream(
+                lines=up_stream,
+                output_buffer=output_buffer,
+                stack_name=stack_dir.name,
+                step=f"up:{service}",
+            )
     except Exception as exc:
         raise DeployError(_format_deploy_error(exc, output_buffer)) from exc
 
@@ -150,8 +160,8 @@ def deploy_changed_dirs(
         logger.info("Deploying %s", name)
         try:
             deploy_stack(
-                stack_dir,
-                compose_file,
+                stack_dir=stack_dir,
+                compose_file=compose_file,
                 wait_timeout_seconds=wait_timeout_seconds,
                 client_factory=client_factory,
             )

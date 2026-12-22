@@ -72,8 +72,8 @@ def sync_repo(repo_dir: Path, remote: str, branch: str) -> SyncResult | None:
     if old_rev == new_rev:
         return None
 
-    if not _is_ancestor(repo_dir, old_rev, new_rev):
-        if _is_ancestor(repo_dir, new_rev, old_rev):
+    if not _is_ancestor(repo_dir=repo_dir, ancestor=old_rev, descendant=new_rev):
+        if _is_ancestor(repo_dir=repo_dir, ancestor=new_rev, descendant=old_rev):
             raise GitError(f"Local branch {branch!r} is ahead of {remote_ref} ({old_rev[:7]} vs {new_rev[:7]})")
         raise GitError(f"Local branch {branch!r} has diverged from {remote_ref} ({old_rev[:7]} vs {new_rev[:7]})")
 
@@ -81,5 +81,5 @@ def sync_repo(repo_dir: Path, remote: str, branch: str) -> SyncResult | None:
     return SyncResult(
         old_rev=old_rev,
         new_rev=new_rev,
-        changed_dirs=changed_top_level_dirs(repo_dir, old_rev, new_rev),
+        changed_dirs=changed_top_level_dirs(repo_dir=repo_dir, old_rev=old_rev, new_rev=new_rev),
     )

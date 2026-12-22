@@ -24,7 +24,7 @@ def test_resolve_timezone(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_run_sync_cycle_no_changes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app_main, "sync_repo", lambda _r, _rem, _b: None)
+    monkeypatch.setattr(app_main, "sync_repo", lambda **_kwargs: None)
     deploy = MagicMock()
     ping = MagicMock()
     monkeypatch.setattr(app_main, "deploy_changed_dirs", deploy)
@@ -33,8 +33,8 @@ def test_run_sync_cycle_no_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     app_main.run_sync_cycle(_settings(healthchecks_io_sync_url="https://hc-ping.com/sync"))
     deploy.assert_not_called()
     assert ping.call_args_list == [
-        call("https://hc-ping.com/sync", "start"),
-        call("https://hc-ping.com/sync", "success"),
+        call("https://hc-ping.com/sync", event="start"),
+        call("https://hc-ping.com/sync", event="success"),
     ]
 
 
@@ -50,7 +50,7 @@ def test_run_sync_cycle_handles_sync_errors(
     error: Exception,
     expected_body: str,
 ) -> None:
-    def raise_error(_r: Path, _rem: str, _b: str) -> None:
+    def raise_error(**_kwargs: object) -> None:
         raise error
 
     monkeypatch.setattr(app_main, "sync_repo", raise_error)
@@ -62,8 +62,8 @@ def test_run_sync_cycle_handles_sync_errors(
     app_main.run_sync_cycle(_settings(healthchecks_io_sync_url="https://hc-ping.com/sync"))
     deploy.assert_not_called()
     assert ping.call_args_list == [
-        call("https://hc-ping.com/sync", "start"),
-        call("https://hc-ping.com/sync", "fail", body=expected_body),
+        call("https://hc-ping.com/sync", event="start"),
+        call("https://hc-ping.com/sync", event="fail", body=expected_body),
     ]
 
 
@@ -75,45 +75,50 @@ def test_run_sync_cycle_deploys_and_keeps_reporting_failures_until_resolved(monk
     monkeypatch.setattr(app_main, "ping", ping)
     monkeypatch.setattr(app_main, "save_failed_stacks", save)
 
-    monkeypatch.setattr(app_main, "sync_repo", lambda _r, _rem, _b: SyncResult("1111111a", "2222222b", ["paperless"]))
+    monkeypatch.setattr(app_main, "sync_repo", lambda **_kwargs: SyncResult("1111111a", "2222222b", ["paperless"]))
     deploy = MagicMock(return_value=[StackFailure("paperless", "patch failed")])
     monkeypatch.setattr(app_main, "deploy_changed_dirs", deploy)
     app_main.run_sync_cycle(settings, failed_stacks)
-    deploy.assert_called_once_with(Path("/tmp/repo"), ["paperless"], ["adguard"], wait_timeout_seconds=120)
+    deploy.assert_called_once_with(
+        repo_dir=Path("/tmp/repo"),
+        changed_dirs=["paperless"],
+        skip_dirs=["adguard"],
+        wait_timeout_seconds=120,
+    )
     save.assert_called_once_with({"paperless": StackFailure("paperless", "patch failed")})
 
     ping.reset_mock()
     deploy.reset_mock()
     save.reset_mock()
-    monkeypatch.setattr(app_main, "sync_repo", lambda _r, _rem, _b: None)
+    monkeypatch.setattr(app_main, "sync_repo", lambda **_kwargs: None)
     app_main.run_sync_cycle(settings, failed_stacks)
     deploy.assert_not_called()
     save.assert_not_called()
     assert ping.call_args_list == [
-        call("https://hc-ping.com/sync", "start"),
-        call("https://hc-ping.com/sync", "fail", body="=== paperless ===\npatch failed"),
+        call("https://hc-ping.com/sync", event="start"),
+        call("https://hc-ping.com/sync", event="fail", body="=== paperless ===\npatch failed"),
     ]
 
     ping.reset_mock()
     save.reset_mock()
-    monkeypatch.setattr(app_main, "sync_repo", lambda _r, _rem, _b: SyncResult("2222222b", "3333333c", ["traefik"]))
+    monkeypatch.setattr(app_main, "sync_repo", lambda **_kwargs: SyncResult("2222222b", "3333333c", ["traefik"]))
     deploy.return_value = []
     app_main.run_sync_cycle(settings, failed_stacks)
     save.assert_not_called()
     assert ping.call_args_list == [
-        call("https://hc-ping.com/sync", "start"),
-        call("https://hc-ping.com/sync", "fail", body="=== paperless ===\npatch failed"),
+        call("https://hc-ping.com/sync", event="start"),
+        call("https://hc-ping.com/sync", event="fail", body="=== paperless ===\npatch failed"),
     ]
 
     ping.reset_mock()
     save.reset_mock()
-    monkeypatch.setattr(app_main, "sync_repo", lambda _r, _rem, _b: SyncResult("3333333c", "4444444d", ["paperless"]))
+    monkeypatch.setattr(app_main, "sync_repo", lambda **_kwargs: SyncResult("3333333c", "4444444d", ["paperless"]))
     app_main.run_sync_cycle(settings, failed_stacks)
     assert failed_stacks == {}
     save.assert_called_once_with({})
     assert ping.call_args_list == [
-        call("https://hc-ping.com/sync", "start"),
-        call("https://hc-ping.com/sync", "success"),
+        call("https://hc-ping.com/sync", event="start"),
+        call("https://hc-ping.com/sync", event="success"),
     ]
 
 
@@ -124,19 +129,24 @@ def test_run_sync_cycle_retries_persisted_failures_once(monkeypatch: pytest.Monk
     ping = MagicMock()
     save = MagicMock()
     deploy = MagicMock(return_value=[])
-    monkeypatch.setattr(app_main, "sync_repo", lambda _r, _rem, _b: None)
+    monkeypatch.setattr(app_main, "sync_repo", lambda **_kwargs: None)
     monkeypatch.setattr(app_main, "deploy_changed_dirs", deploy)
     monkeypatch.setattr(app_main, "ping", ping)
     monkeypatch.setattr(app_main, "save_failed_stacks", save)
 
     app_main.run_sync_cycle(settings, failed_stacks, pending_retries)
-    deploy.assert_called_once_with(Path("/tmp/repo"), ["paperless"], [], wait_timeout_seconds=120)
+    deploy.assert_called_once_with(
+        repo_dir=Path("/tmp/repo"),
+        changed_dirs=["paperless"],
+        skip_dirs=[],
+        wait_timeout_seconds=120,
+    )
     assert pending_retries == set()
     assert failed_stacks == {}
     save.assert_called_once_with({})
     assert ping.call_args_list == [
-        call("https://hc-ping.com/sync", "start"),
-        call("https://hc-ping.com/sync", "success"),
+        call("https://hc-ping.com/sync", event="start"),
+        call("https://hc-ping.com/sync", event="success"),
     ]
 
 
@@ -144,7 +154,7 @@ def test_run_sync_cycle_deploys_success(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(
         app_main,
         "sync_repo",
-        lambda _r, _rem, _b: SyncResult("1111111aaa", "2222222bbb", ["paperless"]),
+        lambda **_kwargs: SyncResult("1111111aaa", "2222222bbb", ["paperless"]),
     )
     deploy = MagicMock(return_value=[])
     ping = MagicMock()
@@ -153,8 +163,8 @@ def test_run_sync_cycle_deploys_success(monkeypatch: pytest.MonkeyPatch) -> None
 
     app_main.run_sync_cycle(_settings(healthchecks_io_sync_url="https://hc-ping.com/sync"))
     assert ping.call_args_list == [
-        call("https://hc-ping.com/sync", "start"),
-        call("https://hc-ping.com/sync", "success"),
+        call("https://hc-ping.com/sync", event="start"),
+        call("https://hc-ping.com/sync", event="success"),
     ]
 
 
@@ -171,8 +181,8 @@ def test_run_prune_cycle_success(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     prune.assert_called_once_with(client, all_images=False)
     assert ping.call_args_list == [
-        call("https://hc-ping.com/prune", "start"),
-        call("https://hc-ping.com/prune", "success"),
+        call("https://hc-ping.com/prune", event="start"),
+        call("https://hc-ping.com/prune", event="success"),
     ]
 
 
@@ -189,8 +199,8 @@ def test_run_prune_cycle_reports_error(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     prune.assert_called_once_with(client, all_images=True)
     assert ping.call_args_list == [
-        call("https://hc-ping.com/prune", "start"),
-        call("https://hc-ping.com/prune", "fail", body="daemon busy"),
+        call("https://hc-ping.com/prune", event="start"),
+        call("https://hc-ping.com/prune", event="fail", body="daemon busy"),
     ]
 
 
