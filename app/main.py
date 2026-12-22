@@ -127,7 +127,8 @@ def main() -> None:
     next_prune = _next_run(settings.prune_cron, started_at) if settings.prune_cron else None
 
     logger.info(
-        "Starting stackfetch for %s (%s/%s, tz=%s, sync=%r next=%s, skip=%s, prune=%r next=%s, pending_retries=%s)",
+        "Starting stackfetch for %s (%s/%s, tz=%s, sync=%r, next_sync=%s, "
+        "skip=%s, prune=%r, next_prune=%s, pending_retries=%s)",
         settings.repo_dir,
         settings.remote,
         settings.branch,
