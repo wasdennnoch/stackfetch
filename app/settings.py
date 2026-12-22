@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     )
 
     repo_dir: Path
-    branch: str = "master"
+    branch: str = "main"
     remote: str = "origin"
     sync_cron: str = "*/2 * * * *"
     skip_dirs: Annotated[list[str], NoDecode] = Field(default_factory=list)

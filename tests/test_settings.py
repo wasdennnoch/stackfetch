@@ -31,6 +31,7 @@ def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
     settings = Settings(_env_file=None)
     assert settings.repo_dir == Path("/home/user/docker")
+    assert settings.branch == "main"
     assert settings.skip_dirs == ["adguard", "adguard-sync"]
     assert settings.sync_cron == "*/5 * * * *"
     assert settings.prune_cron is None
