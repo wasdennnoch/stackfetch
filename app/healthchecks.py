@@ -54,3 +54,5 @@ def ping(
             pass
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         logger.warning("Healthcheck %s ping failed: %s", event, exc)
+    else:
+        logger.debug("Healthcheck %s ping sent", event)

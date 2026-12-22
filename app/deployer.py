@@ -2,6 +2,7 @@ import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from python_on_whales import DockerClient
 
@@ -81,17 +82,20 @@ def deploy_stack(
 
     try:
         # Build before recreating so a failed build leaves running containers untouched.
+        logger.info("Building %s", stack_dir.name)
         build_stream = client.compose.build(progress="plain", stream_logs=True)
         _consume_stream(build_stream, output_buffer, stack_dir.name, "build")
 
         config = client.compose.config()
         service_names = sorted((config.services or {}).keys())
         if not service_names:
+            logger.info("No services defined in %s", stack_dir.name)
             return
 
         running = _running_services(client)
         for service in service_names:
             if service in running:
+                logger.info("Recreating running service %s/%s", stack_dir.name, service)
                 up_stream = client.compose.up(
                     services=[service],
                     detach=True,
@@ -100,6 +104,7 @@ def deploy_stack(
                     stream_logs=True,
                 )
             else:
+                logger.info("Updating stopped service %s/%s without starting", stack_dir.name, service)
                 up_stream = client.compose.up(
                     services=[service],
                     start=False,
@@ -130,6 +135,7 @@ def deploy_changed_dirs(
         stack_dir = repo_dir / name
         compose_file = find_compose_file(stack_dir)
         if compose_file is None:
+            logger.info("Skipping %s (no compose file)", name)
             continue
 
         logger.info("Deploying %s", name)
@@ -138,6 +144,8 @@ def deploy_changed_dirs(
         except Exception as exc:
             logger.exception("Failed to deploy %s", name)
             failures.append(StackFailure(name=name, error=str(exc)))
+        else:
+            logger.info("Deployed %s", name)
 
     return failures
 
@@ -147,5 +155,10 @@ def prune_unused(docker_client: DockerClient, *, all_images: bool) -> None:
     image_output = docker_client.image.prune(all=all_images)
     if image_output.strip():
         logger.info("Pruned images: %s", image_output.strip())
-    docker_client.buildx.prune()
-    logger.info("Pruned dangling build cache")
+    # python-on-whales types stream_logs=True as tuple[str, bytes], but stream_buildx_logs yields str.
+    raw_buildx = cast(Iterable[str], docker_client.buildx.prune(stream_logs=True))
+    buildx_lines = [line.strip() for line in raw_buildx if line.strip()]
+    for line in buildx_lines:
+        logger.info("[buildx:prune] %s", line)
+    if not buildx_lines:
+        logger.info("Pruned dangling build cache")

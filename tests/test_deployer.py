@@ -140,13 +140,20 @@ def test_deploy_changed_dirs_skips_and_continues_on_failure(tmp_path: Path) -> N
     assert "step 1: starting" in failures[0].error
 
 
-@pytest.mark.parametrize("all_images", [True, False])
-def test_prune_unused(all_images: bool) -> None:
+@pytest.mark.parametrize(
+    ("all_images", "buildx_output"),
+    [
+        (True, ["Total reclaimed space: 5MB\n", "\n"]),
+        (False, []),
+    ],
+)
+def test_prune_unused(all_images: bool, buildx_output: list[str]) -> None:
     client = MagicMock()
     client.image.prune.return_value = "Total reclaimed space: 10MB\n"
+    client.buildx.prune.return_value = iter(buildx_output)
 
     prune_unused(client, all_images=all_images)
 
     client.image.prune.assert_called_once_with(all=all_images)
-    client.buildx.prune.assert_called_once_with()
+    client.buildx.prune.assert_called_once_with(stream_logs=True)
     client.system.prune.assert_not_called()

@@ -35,12 +35,13 @@ def run_sync_cycle(
     failed_stacks: dict[str, StackFailure] | None = None,
     pending_retries: set[str] | None = None,
 ) -> None:
+    logger.info("Starting sync cycle")
     ping(settings.healthchecks_io_sync_url, "start")
 
     try:
         result = sync_repo(settings.repo_dir, settings.remote, settings.branch)
     except Exception as exc:
-        logger.exception("Git sync failed for %s", settings.repo_dir)
+        logger.exception("Sync cycle failed for %s", settings.repo_dir)
         ping(settings.healthchecks_io_sync_url, "fail", body=str(exc))
         return
 
@@ -52,16 +53,16 @@ def run_sync_cycle(
     if result is None and not retries:
         if tracked_failures:
             names = ", ".join(tracked_failures)
-            logger.error("Previous deployment failures still unresolved: %s", names)
+            logger.error("Sync cycle completed with unresolved failures: %s", names)
             ping(settings.healthchecks_io_sync_url, "fail", body=_format_failures(list(tracked_failures.values())))
             return
-        logger.debug("No changes to deploy")
+        logger.info("Sync cycle completed: no changes")
         ping(settings.healthchecks_io_sync_url, "success")
         return
 
     if result is not None:
         logger.info(
-            "Synced %s..%s; changed directories: %s",
+            "Pulled new changes %s..%s; changed directories: %s",
             result.old_rev[:7],
             result.new_rev[:7],
             ", ".join(result.changed_dirs) or "(none)",
@@ -83,23 +84,26 @@ def run_sync_cycle(
 
     if tracked_failures:
         names = ", ".join(tracked_failures)
-        logger.error("Deployment failed for: %s", names)
+        logger.error("Sync cycle failed; unresolved stacks: %s", names)
         ping(settings.healthchecks_io_sync_url, "fail", body=_format_failures(list(tracked_failures.values())))
         return
 
+    logger.info("Sync cycle completed")
     ping(settings.healthchecks_io_sync_url, "success")
 
 
 def run_prune_cycle(settings: Settings, docker_client: DockerClient) -> None:
+    logger.info("Starting prune cycle")
     ping(settings.healthchecks_io_prune_url, "start")
 
     try:
         prune_unused(docker_client, all_images=settings.prune_all_images)
     except Exception as exc:
-        logger.exception("Docker prune failed")
+        logger.exception("Prune cycle failed")
         ping(settings.healthchecks_io_prune_url, "fail", body=str(exc))
         return
 
+    logger.info("Prune cycle completed")
     ping(settings.healthchecks_io_prune_url, "success")
 
 
@@ -123,14 +127,16 @@ def main() -> None:
     next_prune = _next_run(settings.prune_cron, started_at) if settings.prune_cron else None
 
     logger.info(
-        "Starting stackfetch for %s (%s/%s, tz=%s, sync=%r, skip=%s, prune=%r, pending_retries=%s)",
+        "Starting stackfetch for %s (%s/%s, tz=%s, sync=%r next=%s, skip=%s, prune=%r next=%s, pending_retries=%s)",
         settings.repo_dir,
         settings.remote,
         settings.branch,
         tz,
         settings.sync_cron,
+        next_sync.isoformat(),
         settings.skip_dirs,
         settings.prune_cron,
+        next_prune.isoformat() if next_prune is not None else "disabled",
         sorted(pending_retries),
     )
 
