@@ -1,0 +1,155 @@
+import logging
+import os
+import signal
+import threading
+from datetime import UTC, datetime, tzinfo
+from zoneinfo import ZoneInfo
+
+from cronsim import CronSim
+from python_on_whales import DockerClient
+
+from app.deployer import StackFailure, deploy_changed_dirs, prune_unused
+from app.git_ops import sync_repo
+from app.healthchecks import ping
+from app.settings import Settings
+from app.state import load_failed_stacks, save_failed_stacks
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_timezone() -> tzinfo:
+    tz_name = os.environ.get("TZ", "").strip()
+    return ZoneInfo(tz_name) if tz_name else UTC
+
+
+def _next_run(expr: str, now: datetime) -> datetime:
+    return next(CronSim(expr, now))
+
+
+def _format_failures(failures: list[StackFailure]) -> str:
+    return "\n\n".join(f"=== {failure.name} ===\n{failure.error}" for failure in failures)
+
+
+def run_sync_cycle(
+    settings: Settings,
+    failed_stacks: dict[str, StackFailure] | None = None,
+    pending_retries: set[str] | None = None,
+) -> None:
+    ping(settings.healthchecks_io_sync_url, "start")
+
+    try:
+        result = sync_repo(settings.repo_dir, settings.remote, settings.branch)
+    except Exception as exc:
+        logger.exception("Git sync failed for %s", settings.repo_dir)
+        ping(settings.healthchecks_io_sync_url, "fail", body=str(exc))
+        return
+
+    tracked_failures = failed_stacks if failed_stacks is not None else {}
+    retries = sorted(pending_retries) if pending_retries else []
+    if pending_retries:
+        pending_retries.clear()
+
+    if result is None and not retries:
+        if tracked_failures:
+            names = ", ".join(tracked_failures)
+            logger.error("Previous deployment failures still unresolved: %s", names)
+            ping(settings.healthchecks_io_sync_url, "fail", body=_format_failures(list(tracked_failures.values())))
+            return
+        logger.debug("No changes to deploy")
+        ping(settings.healthchecks_io_sync_url, "success")
+        return
+
+    if result is not None:
+        logger.info(
+            "Synced %s..%s; changed directories: %s",
+            result.old_rev[:7],
+            result.new_rev[:7],
+            ", ".join(result.changed_dirs) or "(none)",
+        )
+    if retries:
+        logger.info("Retrying previously failed directories: %s", ", ".join(retries))
+
+    dirs_to_deploy = sorted(set(result.changed_dirs if result is not None else []) | set(retries))
+    failures = deploy_changed_dirs(settings.repo_dir, dirs_to_deploy, settings.skip_dirs)
+
+    previous_state = dict(tracked_failures)
+    for name in dirs_to_deploy:
+        tracked_failures.pop(name, None)
+    for failure in failures:
+        tracked_failures[failure.name] = failure
+
+    if tracked_failures != previous_state:
+        save_failed_stacks(tracked_failures)
+
+    if tracked_failures:
+        names = ", ".join(tracked_failures)
+        logger.error("Deployment failed for: %s", names)
+        ping(settings.healthchecks_io_sync_url, "fail", body=_format_failures(list(tracked_failures.values())))
+        return
+
+    ping(settings.healthchecks_io_sync_url, "success")
+
+
+def run_prune_cycle(settings: Settings, docker_client: DockerClient) -> None:
+    ping(settings.healthchecks_io_prune_url, "start")
+
+    try:
+        prune_unused(docker_client, all_images=settings.prune_all_images)
+    except Exception as exc:
+        logger.exception("Docker prune failed")
+        ping(settings.healthchecks_io_prune_url, "fail", body=str(exc))
+        return
+
+    ping(settings.healthchecks_io_prune_url, "success")
+
+
+def main() -> None:
+    settings = Settings()
+    logging.basicConfig(
+        level=settings.log_level.upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    stop_event = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda _signum, _frame: stop_event.set())
+
+    docker_client = DockerClient()
+    failed_stacks = load_failed_stacks()
+    pending_retries = set(failed_stacks)
+    tz = _resolve_timezone()
+    started_at = datetime.now(tz)
+    next_sync = _next_run(settings.sync_cron, started_at)
+    next_prune = _next_run(settings.prune_cron, started_at) if settings.prune_cron else None
+
+    logger.info(
+        "Starting stackfetch for %s (%s/%s, tz=%s, sync=%r, skip=%s, prune=%r, pending_retries=%s)",
+        settings.repo_dir,
+        settings.remote,
+        settings.branch,
+        tz,
+        settings.sync_cron,
+        settings.skip_dirs,
+        settings.prune_cron,
+        sorted(pending_retries),
+    )
+
+    while not stop_event.is_set():
+        next_due = min(next_sync, next_prune) if next_prune is not None else next_sync
+        delay = max(0.0, (next_due - datetime.now(tz)).total_seconds())
+        if stop_event.wait(delay):
+            break
+
+        if datetime.now(tz) >= next_sync:
+            run_sync_cycle(settings, failed_stacks, pending_retries)
+            next_sync = _next_run(settings.sync_cron, datetime.now(tz))
+
+        if next_prune is not None and settings.prune_cron and datetime.now(tz) >= next_prune:
+            run_prune_cycle(settings, docker_client)
+            next_prune = _next_run(settings.prune_cron, datetime.now(tz))
+
+    logger.info("Stopping stackfetch")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
