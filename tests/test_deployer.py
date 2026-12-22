@@ -95,7 +95,7 @@ def test_deploy_stack_restarts_running_and_preserves_stopped(
         client_factory=lambda _d, _f: client,
     )
 
-    client.compose.build.assert_called_once_with(progress="plain", stream_logs=True)
+    client.compose.build.assert_called_once_with(stream_logs=True)
     assert [call.kwargs for call in client.compose.up.call_args_list] == [
         {
             "services": ["app"],
@@ -145,7 +145,7 @@ def test_deploy_stack_handles_empty_services(tmp_path: Path) -> None:
 
     deploy_stack(tmp_path, compose_file, client_factory=lambda _d, _f: client)
 
-    client.compose.build.assert_called_once_with(progress="plain", stream_logs=True)
+    client.compose.build.assert_called_once_with(stream_logs=True)
     client.compose.up.assert_not_called()
 
 

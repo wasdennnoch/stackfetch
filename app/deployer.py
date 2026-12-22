@@ -86,7 +86,9 @@ def deploy_stack(
     try:
         # Build before recreating so a failed build leaves running containers untouched.
         logger.info("Building %s", stack_dir.name)
-        build_stream = client.compose.build(progress="plain", stream_logs=True)
+        # Avoid progress="plain": python-on-whales passes it after `build`, triggering a CLI warning.
+        # BUILDKIT_PROGRESS=plain in the container environment gives the same plain output cleanly.
+        build_stream = client.compose.build(stream_logs=True)
         _consume_stream(build_stream, output_buffer, stack_dir.name, "build")
 
         config = client.compose.config()

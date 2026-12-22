@@ -11,7 +11,8 @@ FROM python:3.14-alpine
 
 WORKDIR /app
 ENV HOME=/tmp \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    BUILDKIT_PROGRESS=plain
 
 RUN apk add --no-cache \
     docker-cli \
