@@ -84,6 +84,9 @@ def test_run_sync_cycle_deploys_and_keeps_reporting_failures_until_resolved(monk
         changed_dirs=["paperless"],
         skip_dirs=["adguard"],
         wait_timeout_seconds=120,
+        old_rev="1111111a",
+        new_rev="2222222b",
+        retry_dirs=set(),
     )
     save.assert_called_once_with({"paperless": StackFailure("paperless", "patch failed")})
 
@@ -140,6 +143,9 @@ def test_run_sync_cycle_retries_persisted_failures_once(monkeypatch: pytest.Monk
         changed_dirs=["paperless"],
         skip_dirs=[],
         wait_timeout_seconds=120,
+        old_rev=None,
+        new_rev=None,
+        retry_dirs={"paperless"},
     )
     assert pending_retries == set()
     assert failed_stacks == {}

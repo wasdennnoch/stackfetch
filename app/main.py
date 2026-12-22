@@ -80,6 +80,9 @@ def run_sync_cycle(
         changed_dirs=dirs_to_deploy,
         skip_dirs=settings.skip_dirs,
         wait_timeout_seconds=settings.wait_timeout_seconds,
+        old_rev=result.old_rev if result is not None else None,
+        new_rev=result.new_rev if result is not None else None,
+        retry_dirs=set(retries),
     )
 
     previous_state = dict(tracked_failures)

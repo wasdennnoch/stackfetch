@@ -3,7 +3,16 @@ from pathlib import Path
 
 import pytest
 
-from app.git_ops import GitError, SyncResult, _is_ancestor, changed_top_level_dirs, is_dirty, sync_repo
+from app.git_ops import (
+    GitError,
+    SyncResult,
+    _is_ancestor,
+    changed_files_in_dir,
+    changed_top_level_dirs,
+    is_dirty,
+    show_file,
+    sync_repo,
+)
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -89,6 +98,9 @@ def test_sync_repo_fast_forwards_and_reports_changed_dirs(tmp_path: Path, git_re
     )
     assert _git(local, "rev-parse", "HEAD") == new_rev
     assert changed_top_level_dirs(local, old_rev, new_rev) == ["paperless", "traefik"]
+    assert changed_files_in_dir(local, old_rev, new_rev, "traefik") == [(local / "traefik/sub/nginx.conf").resolve()]
+    assert show_file(local, new_rev, Path("paperless/Dockerfile")) == "FROM scratch\n"
+    assert show_file(local, old_rev, Path("paperless/Dockerfile")) is None
 
 
 def test_sync_repo_raises_when_branch_diverged(tmp_path: Path, git_repos: tuple[Path, Path]) -> None:

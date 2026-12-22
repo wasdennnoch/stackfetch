@@ -54,6 +54,19 @@ def changed_top_level_dirs(repo_dir: Path, old_rev: str, new_rev: str) -> list[s
     return sorted(dirs)
 
 
+def changed_files_in_dir(repo_dir: Path, old_rev: str, new_rev: str, dir_name: str) -> list[Path]:
+    output = _run_git(repo_dir, "diff", "--name-only", old_rev, new_rev, "--", dir_name)
+    return [(repo_dir / line).resolve() for line in output.splitlines() if line.strip()]
+
+
+def show_file(repo_dir: Path, rev: str, relative_path: Path) -> str | None:
+    cmd = ["git", "-c", f"safe.directory={repo_dir}", "-C", str(repo_dir), "show", f"{rev}:{relative_path.as_posix()}"]
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
 def sync_repo(repo_dir: Path, remote: str, branch: str) -> SyncResult | None:
     current_branch = _run_git(repo_dir, "branch", "--show-current")
     if current_branch != branch:
