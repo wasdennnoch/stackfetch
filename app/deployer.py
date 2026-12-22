@@ -6,6 +6,8 @@ from typing import cast
 
 from python_on_whales import DockerClient
 
+from app.settings import DEFAULT_WAIT_TIMEOUT_SECONDS
+
 COMPOSE_FILENAMES = ("compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml")
 SERVICE_LABEL = "com.docker.compose.service"
 MAX_OUTPUT_CHARS = 100_000
@@ -75,6 +77,7 @@ def deploy_stack(
     stack_dir: Path,
     compose_file: Path,
     *,
+    wait_timeout_seconds: int = DEFAULT_WAIT_TIMEOUT_SECONDS,
     client_factory: ComposeClientFactory = _default_compose_client,
 ) -> None:
     client = client_factory(stack_dir, compose_file)
@@ -93,6 +96,7 @@ def deploy_stack(
             return
 
         running = _running_services(client)
+        wait_for_health = wait_timeout_seconds > 0
         for service in service_names:
             if service in running:
                 logger.info("Recreating running service %s/%s", stack_dir.name, service)
@@ -100,6 +104,8 @@ def deploy_stack(
                     services=[service],
                     detach=True,
                     dependencies=False,
+                    wait=wait_for_health,
+                    wait_timeout=wait_timeout_seconds if wait_for_health else None,
                     color=False,
                     stream_logs=True,
                 )
@@ -122,6 +128,7 @@ def deploy_changed_dirs(
     changed_dirs: list[str],
     skip_dirs: list[str],
     *,
+    wait_timeout_seconds: int = DEFAULT_WAIT_TIMEOUT_SECONDS,
     client_factory: ComposeClientFactory = _default_compose_client,
 ) -> list[StackFailure]:
     skipped = set(skip_dirs)
@@ -140,7 +147,12 @@ def deploy_changed_dirs(
 
         logger.info("Deploying %s", name)
         try:
-            deploy_stack(stack_dir, compose_file, client_factory=client_factory)
+            deploy_stack(
+                stack_dir,
+                compose_file,
+                wait_timeout_seconds=wait_timeout_seconds,
+                client_factory=client_factory,
+            )
         except Exception as exc:
             logger.exception("Failed to deploy %s", name)
             failures.append(StackFailure(name=name, error=str(exc)))

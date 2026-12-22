@@ -79,7 +79,7 @@ def test_run_sync_cycle_deploys_and_keeps_reporting_failures_until_resolved(monk
     deploy = MagicMock(return_value=[StackFailure("paperless", "patch failed")])
     monkeypatch.setattr(app_main, "deploy_changed_dirs", deploy)
     app_main.run_sync_cycle(settings, failed_stacks)
-    deploy.assert_called_once_with(Path("/tmp/repo"), ["paperless"], ["adguard"])
+    deploy.assert_called_once_with(Path("/tmp/repo"), ["paperless"], ["adguard"], wait_timeout_seconds=120)
     save.assert_called_once_with({"paperless": StackFailure("paperless", "patch failed")})
 
     ping.reset_mock()
@@ -130,7 +130,7 @@ def test_run_sync_cycle_retries_persisted_failures_once(monkeypatch: pytest.Monk
     monkeypatch.setattr(app_main, "save_failed_stacks", save)
 
     app_main.run_sync_cycle(settings, failed_stacks, pending_retries)
-    deploy.assert_called_once_with(Path("/tmp/repo"), ["paperless"], [])
+    deploy.assert_called_once_with(Path("/tmp/repo"), ["paperless"], [], wait_timeout_seconds=120)
     assert pending_retries == set()
     assert failed_stacks == {}
     save.assert_called_once_with({})

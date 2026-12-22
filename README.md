@@ -9,7 +9,7 @@ Unlike full GitOps tools that keep their own mirror and continuously overwrite m
 - Fails the sync cycle (and pings `<url>/fail` if configured) if the working tree has uncommitted changes, is on the wrong branch or detached `HEAD`, is ahead of `origin/<branch>`, or has diverged.
 - Fast-forwards `origin/<branch>` and diffs changed top-level directories, skipping `STACKFETCH_SKIP_DIRS` and directories without a Compose file.
 - Builds images before recreating containers so a failed build leaves running containers untouched.
-- Leaves stopped containers stopped (`up --no-start --no-deps` for non-running services, `up -d --no-deps` for running services).
+- Leaves stopped containers stopped (`up --no-start --no-deps` for non-running services, `up -d --no-deps --wait` for running services so healthchecks pass before moving on).
 - Persists unresolved deployment failures in `/data/state.json`. Subsequent ticks keep reporting them on `<url>/fail` without rebuilding in a loop. A later commit touching a failed stack clears it if it succeeds (or is removed or skipped).
 - On startup, retries persisted failed stacks once on the first cron tick where git sync succeeds.
 - Runs sync and prune jobs sequentially in a single thread. Missed ticks during a long build are skipped instead of running back-to-back.
@@ -26,6 +26,7 @@ Unlike full GitOps tools that keep their own mirror and continuously overwrite m
 | `STACKFETCH_SKIP_DIRS` | empty | Comma-separated top-level directories to skip |
 | `STACKFETCH_PRUNE_CRON` | `0 4 * * *` | Cron expression for image and build-cache pruning (empty disables pruning) |
 | `STACKFETCH_PRUNE_ALL_IMAGES` | `true` | Remove all unused images, including tagged ones |
+| `STACKFETCH_WAIT_TIMEOUT_SECONDS` | `120` | Seconds to wait for running services to become healthy (or running if no healthcheck is defined) via `docker compose up --wait`; `0` disables waiting |
 | `STACKFETCH_HEALTHCHECKS_IO_SYNC_URL` | unset | Optional Healthchecks.io ping URL for sync jobs |
 | `STACKFETCH_HEALTHCHECKS_IO_PRUNE_URL` | unset | Optional Healthchecks.io ping URL for prune jobs |
 | `STACKFETCH_LOG_LEVEL` | `INFO` | Python log level |

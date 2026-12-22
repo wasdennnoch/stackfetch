@@ -6,6 +6,8 @@ from cronsim import CronSim, CronSimError
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+DEFAULT_WAIT_TIMEOUT_SECONDS = 120
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -21,6 +23,7 @@ class Settings(BaseSettings):
     skip_dirs: Annotated[list[str], NoDecode] = Field(default_factory=list)
     prune_cron: str | None = "0 4 * * *"
     prune_all_images: bool = True
+    wait_timeout_seconds: int = Field(default=DEFAULT_WAIT_TIMEOUT_SECONDS, ge=0)
     healthchecks_io_sync_url: str | None = None
     healthchecks_io_prune_url: str | None = None
     log_level: str = "INFO"

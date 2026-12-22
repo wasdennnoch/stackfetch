@@ -26,6 +26,7 @@ def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STACKFETCH_SYNC_CRON", "*/5 * * * *")
     monkeypatch.setenv("STACKFETCH_PRUNE_CRON", "")
     monkeypatch.setenv("STACKFETCH_PRUNE_ALL_IMAGES", "false")
+    monkeypatch.setenv("STACKFETCH_WAIT_TIMEOUT_SECONDS", "0")
     monkeypatch.setenv("STACKFETCH_HEALTHCHECKS_IO_SYNC_URL", "https://hc-ping.com/sync")
     monkeypatch.setenv("STACKFETCH_HEALTHCHECKS_IO_PRUNE_URL", "  ")
 
@@ -36,6 +37,7 @@ def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.sync_cron == "*/5 * * * *"
     assert settings.prune_cron is None
     assert settings.prune_all_images is False
+    assert settings.wait_timeout_seconds == 0
     assert settings.healthchecks_io_sync_url == "https://hc-ping.com/sync"
     assert settings.healthchecks_io_prune_url is None
 
@@ -52,3 +54,8 @@ def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_settings_rejects_invalid_cron(field: str, value: str) -> None:
     with pytest.raises(ValueError, match="Invalid cron expression"):
         Settings.model_validate({"repo_dir": Path("/tmp/repo"), field: value})
+
+
+def test_settings_rejects_negative_wait_timeout() -> None:
+    with pytest.raises(ValueError):
+        Settings.model_validate({"repo_dir": Path("/tmp/repo"), "wait_timeout_seconds": -1})

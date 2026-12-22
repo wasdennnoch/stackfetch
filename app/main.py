@@ -71,7 +71,12 @@ def run_sync_cycle(
         logger.info("Retrying previously failed directories: %s", ", ".join(retries))
 
     dirs_to_deploy = sorted(set(result.changed_dirs if result is not None else []) | set(retries))
-    failures = deploy_changed_dirs(settings.repo_dir, dirs_to_deploy, settings.skip_dirs)
+    failures = deploy_changed_dirs(
+        settings.repo_dir,
+        dirs_to_deploy,
+        settings.skip_dirs,
+        wait_timeout_seconds=settings.wait_timeout_seconds,
+    )
 
     previous_state = dict(tracked_failures)
     for name in dirs_to_deploy:
@@ -128,7 +133,7 @@ def main() -> None:
 
     logger.info(
         "Starting stackfetch for %s (%s/%s, tz=%s, sync=%r, next_sync=%s, "
-        "skip=%s, prune=%r, next_prune=%s, pending_retries=%s)",
+        "skip=%s, prune=%r, next_prune=%s, wait_timeout=%ss, pending_retries=%s)",
         settings.repo_dir,
         settings.remote,
         settings.branch,
@@ -138,6 +143,7 @@ def main() -> None:
         settings.skip_dirs,
         settings.prune_cron,
         next_prune.isoformat() if next_prune is not None else "disabled",
+        settings.wait_timeout_seconds,
         sorted(pending_retries),
     )
 

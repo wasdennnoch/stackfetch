@@ -72,16 +72,49 @@ def test_default_compose_client_configures_project_paths(tmp_path: Path) -> None
     assert client.client_config.compose_project_directory == tmp_path
 
 
-def test_deploy_stack_restarts_running_and_preserves_stopped(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("wait_timeout_seconds", "expected_wait", "expected_timeout"),
+    [
+        (120, True, 120),
+        (0, False, None),
+    ],
+)
+def test_deploy_stack_restarts_running_and_preserves_stopped(
+    tmp_path: Path,
+    wait_timeout_seconds: int,
+    expected_wait: bool,
+    expected_timeout: int | None,
+) -> None:
     compose_file = tmp_path / "compose.yml"
     client = _make_client(["app", "db", "worker"], running_services=["app", "db"])
 
-    deploy_stack(tmp_path, compose_file, client_factory=lambda _d, _f: client)
+    deploy_stack(
+        tmp_path,
+        compose_file,
+        wait_timeout_seconds=wait_timeout_seconds,
+        client_factory=lambda _d, _f: client,
+    )
 
     client.compose.build.assert_called_once_with(progress="plain", stream_logs=True)
     assert [call.kwargs for call in client.compose.up.call_args_list] == [
-        {"services": ["app"], "detach": True, "dependencies": False, "color": False, "stream_logs": True},
-        {"services": ["db"], "detach": True, "dependencies": False, "color": False, "stream_logs": True},
+        {
+            "services": ["app"],
+            "detach": True,
+            "dependencies": False,
+            "wait": expected_wait,
+            "wait_timeout": expected_timeout,
+            "color": False,
+            "stream_logs": True,
+        },
+        {
+            "services": ["db"],
+            "detach": True,
+            "dependencies": False,
+            "wait": expected_wait,
+            "wait_timeout": expected_timeout,
+            "color": False,
+            "stream_logs": True,
+        },
         {"services": ["worker"], "start": False, "dependencies": False, "color": False, "stream_logs": True},
     ]
 
