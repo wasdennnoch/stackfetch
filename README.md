@@ -10,6 +10,7 @@ Unlike full GitOps tools that keep their own mirror and continuously overwrite m
 - Fast-forwards `origin/<branch>` and diffs changed top-level directories, skipping `STACKFETCH_SKIP_DIRS` and directories without a Compose file.
 - Builds images before recreating containers so a failed build leaves running containers untouched.
 - Leaves stopped containers stopped (`up --no-start --no-deps` for non-running services, `up -d --no-deps --wait` for running services so healthchecks pass before moving on).
+- Orders services using `network_mode: service:<target>` after their target and force-recreates them if the target container is recreated or their attached container ID is stale.
 - Persists unresolved deployment failures in `/data/state.json`. Subsequent ticks keep reporting them on `<url>/fail` without rebuilding in a loop. A later commit touching a failed stack clears it if it succeeds (or is removed or skipped).
 - On startup, retries persisted failed stacks once on the first cron tick where git sync succeeds.
 - Runs sync and prune jobs sequentially in a single thread. Missed ticks during a long build are skipped instead of running back-to-back.

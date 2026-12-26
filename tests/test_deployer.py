@@ -8,6 +8,7 @@ from app.deployer import (
     DeployError,
     StackFailure,
     _default_compose_client,
+    _order_services,
     deploy_changed_dirs,
     deploy_stack,
     find_compose_file,
@@ -15,10 +16,27 @@ from app.deployer import (
 )
 
 
+def _make_container(
+    service: str,
+    *,
+    running: bool,
+    container_id: str | None = None,
+    network_mode: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=container_id or f"{service}-id",
+        state=SimpleNamespace(running=running),
+        config=SimpleNamespace(labels={"com.docker.compose.service": service}),
+        host_config=SimpleNamespace(network_mode=network_mode),
+    )
+
+
 def _make_client(
     services: list[str] | dict[str, dict[str, object]],
     running_services: list[str],
     *,
+    container_ids: dict[str, str] | None = None,
+    network_modes: dict[str, str] | None = None,
     build_output: list[tuple[str, bytes]] | None = None,
     build_error: Exception | None = None,
 ) -> MagicMock:
@@ -36,18 +54,23 @@ def _make_client(
     client.compose.up.return_value = [("stderr", b"Container recreated\n")]
     service_map = services if isinstance(services, dict) else {name: {} for name in services}
     client.compose.config.return_value = {"services": service_map}
-    client.compose.ps.return_value = [
-        SimpleNamespace(
-            state=SimpleNamespace(running=True),
-            config=SimpleNamespace(labels={"com.docker.compose.service": name}),
+    ids = container_ids or {}
+    modes = network_modes or {}
+    running_set = set(running_services)
+    all_containers = [
+        _make_container(
+            name,
+            running=name in running_set,
+            container_id=ids.get(name),
+            network_mode=modes.get(name),
         )
-        for name in running_services
-    ] + [
-        SimpleNamespace(
-            state=SimpleNamespace(running=False),
-            config=SimpleNamespace(labels={"com.docker.compose.service": "stopped-extra"}),
-        )
-    ]
+        for name in service_map
+    ] + [_make_container("stopped-extra", running=False)]
+    client.compose.ps.side_effect = lambda services=None, all=False: (
+        [c for c in all_containers if c.config.labels["com.docker.compose.service"] in services]
+        if services
+        else all_containers
+    )
     return client
 
 
@@ -102,6 +125,7 @@ def test_deploy_stack_restarts_running_and_preserves_stopped(
             "services": ["app"],
             "detach": True,
             "dependencies": False,
+            "force_recreate": False,
             "wait": expected_wait,
             "wait_timeout": expected_timeout,
             "color": False,
@@ -111,13 +135,104 @@ def test_deploy_stack_restarts_running_and_preserves_stopped(
             "services": ["db"],
             "detach": True,
             "dependencies": False,
+            "force_recreate": False,
             "wait": expected_wait,
             "wait_timeout": expected_timeout,
             "color": False,
             "stream_logs": True,
         },
-        {"services": ["worker"], "start": False, "dependencies": False, "color": False, "stream_logs": True},
+        {
+            "services": ["worker"],
+            "start": False,
+            "dependencies": False,
+            "force_recreate": False,
+            "color": False,
+            "stream_logs": True,
+        },
     ]
+
+
+def test_order_services_respects_network_dependencies_and_cycles() -> None:
+    services: dict[str, dict[str, object]] = {
+        "qbittorrent": {"network_mode": "service:vpn"},
+        "bitmagnet": {"network_mode": "service:vpn"},
+        "postgres": {},
+        "vpn": {},
+    }
+    assert _order_services(services) == ["postgres", "vpn", "bitmagnet", "qbittorrent"]
+
+    cyclic = {
+        "alpha": {"network_mode": "service:beta"},
+        "beta": {"network_mode": "service:alpha"},
+    }
+    assert _order_services(cyclic) == ["alpha", "beta"]
+
+
+@pytest.mark.parametrize(
+    ("vpn_after_id", "initial_modes", "expected_force"),
+    [
+        ("vpn-new-id", {"qbittorrent": "container:vpn-old-id", "bitmagnet": "container:vpn-old-id"}, True),
+        ("vpn-old-id", {"qbittorrent": "container:vpn-old-id", "bitmagnet": "container:vpn-old-id"}, False),
+        ("vpn-old-id", {"qbittorrent": "container:dead-id", "bitmagnet": "container:dead-id"}, True),
+    ],
+)
+def test_deploy_stack_force_recreates_network_dependents(
+    tmp_path: Path,
+    vpn_after_id: str,
+    initial_modes: dict[str, str],
+    expected_force: bool,
+) -> None:
+    compose_file = tmp_path / "compose.yml"
+    services: dict[str, dict[str, object]] = {
+        "qbittorrent": {"network_mode": "service:vpn"},
+        "bitmagnet": {"network_mode": "service:vpn"},
+        "postgres": {},
+        "vpn": {},
+    }
+    client = _make_client(
+        services,
+        running_services=["postgres", "vpn", "qbittorrent"],
+        container_ids={"vpn": "vpn-old-id"},
+        network_modes=initial_modes,
+    )
+    base_ps = client.compose.ps.side_effect
+
+    def dynamic_ps(services=None, all=False):
+        if services == ["vpn"]:
+            return [_make_container("vpn", running=True, container_id=vpn_after_id)]
+        return base_ps(services=services, all=all)
+
+    client.compose.ps.side_effect = dynamic_ps
+
+    deploy_stack(tmp_path, compose_file, client_factory=lambda _d, _f: client)
+
+    calls = {call.kwargs["services"][0]: call.kwargs for call in client.compose.up.call_args_list}
+    assert list(calls.keys()) == ["postgres", "vpn", "bitmagnet", "qbittorrent"]
+    assert calls["postgres"]["force_recreate"] is False
+    assert calls["vpn"]["force_recreate"] is False
+    assert calls["bitmagnet"]["force_recreate"] is expected_force
+    assert calls["bitmagnet"]["start"] is False
+    assert calls["qbittorrent"]["force_recreate"] is expected_force
+    assert calls["qbittorrent"]["detach"] is True
+
+
+def test_deploy_stack_handles_missing_target_container_for_network_dependent(tmp_path: Path) -> None:
+    compose_file = tmp_path / "compose.yml"
+    services: dict[str, dict[str, object]] = {
+        "qbittorrent": {"network_mode": "service:vpn"},
+        "vpn": {},
+    }
+    client = _make_client(services, running_services=["qbittorrent"])
+    # Simulate vpn not present yet during initial ps() and still absent after up()
+    client.compose.ps.side_effect = lambda services=None, all=False: (
+        [] if services == ["vpn"] else [_make_container("qbittorrent", running=True)]
+    )
+
+    deploy_stack(tmp_path, compose_file, client_factory=lambda _d, _f: client)
+
+    calls = {call.kwargs["services"][0]: call.kwargs for call in client.compose.up.call_args_list}
+    assert calls["vpn"]["force_recreate"] is False
+    assert calls["qbittorrent"]["force_recreate"] is False
 
 
 def test_deploy_stack_stops_when_build_fails(tmp_path: Path) -> None:

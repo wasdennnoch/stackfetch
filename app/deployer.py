@@ -12,6 +12,8 @@ from app.settings import DEFAULT_WAIT_TIMEOUT_SECONDS
 
 COMPOSE_FILENAMES = ("compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml")
 SERVICE_LABEL = "com.docker.compose.service"
+NETWORK_SERVICE_PREFIX = "service:"
+NETWORK_CONTAINER_PREFIX = "container:"
 MAX_OUTPUT_CHARS = 100_000
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,13 @@ class StackFailure:
     error: str
 
 
+@dataclass(frozen=True, slots=True)
+class _ServiceContainer:
+    container_id: str
+    running: bool
+    network_mode: str | None
+
+
 def find_compose_file(stack_dir: Path) -> Path | None:
     for filename in COMPOSE_FILENAMES:
         candidate = stack_dir / filename
@@ -44,13 +53,76 @@ def _default_compose_client(stack_dir: Path, compose_file: Path) -> DockerClient
     )
 
 
-def _running_services(client: DockerClient) -> set[str]:
-    services: set[str] = set()
-    for container in client.compose.ps():
+def _inspect_services(client: DockerClient) -> dict[str, _ServiceContainer]:
+    states: dict[str, _ServiceContainer] = {}
+    for container in client.compose.ps(all=True):
         labels = container.config.labels or {}
-        if container.state.running and (name := labels.get(SERVICE_LABEL)):
-            services.add(name)
-    return services
+        if name := labels.get(SERVICE_LABEL):
+            network_mode = container.host_config.network_mode if container.host_config else None
+            states[name] = _ServiceContainer(
+                container_id=container.id,
+                running=bool(container.state.running),
+                network_mode=network_mode,
+            )
+    return states
+
+
+def _network_dependency(service_cfg: dict[str, Any]) -> str | None:
+    network_mode = service_cfg.get("network_mode")
+    if isinstance(network_mode, str) and network_mode.startswith(NETWORK_SERVICE_PREFIX):
+        return network_mode.removeprefix(NETWORK_SERVICE_PREFIX) or None
+    return None
+
+
+def _order_services(services: dict[str, Any]) -> list[str]:
+    names = sorted(services.keys())
+    deps = {
+        name: target
+        for name in names
+        if isinstance(services[name], dict)
+        and (target := _network_dependency(services[name])) is not None
+        and target in services
+    }
+
+    ordered: list[str] = []
+    remaining = list(names)
+    placed: set[str] = set()
+    while remaining:
+        ready = [name for name in remaining if deps.get(name) is None or deps[name] in placed]
+        if not ready:
+            ordered.extend(remaining)
+            break
+        next_name = ready[0]
+        ordered.append(next_name)
+        placed.add(next_name)
+        remaining.remove(next_name)
+    return ordered
+
+
+def _needs_network_recreate(
+    service: str,
+    target: str | None,
+    recreated: set[str],
+    service_states: dict[str, _ServiceContainer],
+    current_ids: dict[str, str],
+) -> bool:
+    if target is None:
+        return False
+    if target in recreated:
+        return True
+    state = service_states.get(service)
+    target_id = current_ids.get(target)
+    if state is None or target_id is None:
+        return False
+    return state.network_mode != f"{NETWORK_CONTAINER_PREFIX}{target_id}"
+
+
+def _fetch_service_container_id(client: DockerClient, service: str) -> str | None:
+    for container in client.compose.ps(services=[service], all=True):
+        labels = container.config.labels or {}
+        if labels.get(SERVICE_LABEL) == service:
+            return container.id
+    return None
 
 
 def _consume_stream(
@@ -175,7 +247,13 @@ def deploy_stack(
     try:
         config = client.compose.config(return_json=True)
         services: dict[str, Any] = config.get("services") or {}
-        service_names = sorted(services.keys())
+        service_names = _order_services(services)
+        network_deps = {
+            name: target
+            for name in service_names
+            if isinstance(services[name], dict) and (target := _network_dependency(services[name])) is not None
+        }
+        referenced_targets = set(network_deps.values())
 
         services_to_build = _select_services_to_build(
             stack_dir=stack_dir,
@@ -205,15 +283,37 @@ def deploy_stack(
             logger.info("No services defined in %s", stack_dir.name)
             return
 
-        running = _running_services(client)
+        service_states = _inspect_services(client)
+        current_ids = {name: state.container_id for name, state in service_states.items()}
+        recreated: set[str] = set()
         wait_for_health = wait_timeout_seconds > 0
+
         for service in service_names:
-            if service in running:
+            state = service_states.get(service)
+            is_running = state.running if state is not None else False
+            target = network_deps.get(service)
+            force_recreate = _needs_network_recreate(
+                service=service,
+                target=target,
+                recreated=recreated,
+                service_states=service_states,
+                current_ids=current_ids,
+            )
+            if force_recreate:
+                logger.info(
+                    "Force-recreating %s/%s because network target %s was recreated or stale",
+                    stack_dir.name,
+                    service,
+                    target,
+                )
+
+            if is_running:
                 logger.info("Recreating running service %s/%s", stack_dir.name, service)
                 up_stream = client.compose.up(
                     services=[service],
                     detach=True,
                     dependencies=False,
+                    force_recreate=force_recreate,
                     wait=wait_for_health,
                     wait_timeout=wait_timeout_seconds if wait_for_health else None,
                     color=False,
@@ -225,6 +325,7 @@ def deploy_stack(
                     services=[service],
                     start=False,
                     dependencies=False,
+                    force_recreate=force_recreate,
                     color=False,
                     stream_logs=True,
                 )
@@ -234,6 +335,14 @@ def deploy_stack(
                 stack_name=stack_dir.name,
                 step=f"up:{service}",
             )
+
+            if service in referenced_targets:
+                previous_id = current_ids.get(service)
+                after_id = _fetch_service_container_id(client, service)
+                if after_id is not None:
+                    current_ids[service] = after_id
+                if force_recreate or after_id != previous_id:
+                    recreated.add(service)
     except Exception as exc:
         raise DeployError(_format_deploy_error(exc, output_buffer)) from exc
 
